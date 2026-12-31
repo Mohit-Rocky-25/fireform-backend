@@ -3,6 +3,7 @@ name: Build Desktop Binaries
 on:
   push:
     tags: ["v*"]
+    branches: [arm64-test]
   workflow_dispatch:
 
 jobs:
