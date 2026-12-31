@@ -1,0 +1,85 @@
+name: Full test on ARM64 and x64
+
+on:
+  push:
+    branches: [arm64-full-test]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  speech-to-pdf:
+    name: Speech to filled PDF (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ARM64
+            os: ubuntu-24.04-arm
+            backend: api-backend-linux-arm64
+            llama: "*bin-ubuntu-arm64*.tar.gz"
+          - name: x64
+            os: ubuntu-latest
+            backend: api-backend-linux
+            llama: "*bin-ubuntu-x64*.tar.gz"
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MODEL: Qwen2.5-1.5B-Instruct-Q4_K_M
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the backend file made by the build
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.backend }}
+          path: work
+          run-id: 53001085175
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get the same llama.cpp and model the desktop app uses
+        run: |
+          mkdir -p work/llama
+          gh release download b13467 --repo ggml-org/llama.cpp --pattern '${{ matrix.llama }}' --dir work/llama
+          for f in work/llama/*.tar.gz; do echo "$f"; done
+          tar -xzf "$(ls work/llama/*.tar.gz | head -1)" -C work/llama
+          curl -fsSL -o work/model.gguf https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf
+
+      - name: Make a voice note
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng
+          espeak-ng -v en-us -s 140 -w work/note.wav "My name is John Smith. My job title is fire captain. My department is rescue. My phone number is 5 5 5, 0 1 0 2."
+          pip install --quiet --break-system-packages requests pypdf
+
+      - name: Start llama.cpp and the backend like the desktop app does
+        run: |
+          D="$RUNNER_TEMP/FireForm"; mkdir -p "$D/data" "$D/secrets"
+          LLAMA="$(find work/llama -type f -name llama-server | head -1)"
+          file "$LLAMA" "work/${{ matrix.backend }}"
+          chmod +x "$LLAMA" "work/${{ matrix.backend }}"
+          LD_LIBRARY_PATH="$(dirname "$LLAMA")" nohup "$LLAMA" --model work/model.gguf --alias "$MODEL" \
+            --host 127.0.0.1 --port 8080 --ctx-size 32768 --n-gpu-layers -1 > llama.log 2>&1 &
+          FIREFORM_DESKTOP=true FIREFORM_DATA_DIR="$D/data" FIREFORM_TEMPLATE_DIR="$D/data/inputs" \
+          DATABASE_URL="sqlite:///$D/data/fireform.db" LLM_SECRET_KEY_FILE="$D/secrets/llm_secret.key" PORT=8000 \
+          LLM_PROVIDER=llama_cpp LLAMA_CPP_BASE_URL=http://127.0.0.1:8080/v1 LLAMA_CPP_MODELS='*' LLM_MODEL="$MODEL" \
+            nohup "work/${{ matrix.backend }}" > backend.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fs http://127.0.0.1:8080/health >/dev/null && curl -fs http://127.0.0.1:8000/api/v1/health >/dev/null && exit 0
+            sleep 2
+          done
+          exit 1
+
+      - name: Turn the voice note into a filled PDF
+        run: python3 .github/full_test.py "${{ matrix.name }}"
+
+      - name: Show the logs
+        if: always()
+        run: tail -n 60 backend.log; tail -n 15 llama.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: filled-pdf-${{ matrix.name }}
+          path: filled.pdf
+          if-no-files-found: ignore
