@@ -21,7 +21,8 @@ from app.main import app  # noqa: E402
 def main():
     port = int(os.getenv("PORT", "8000"))
     host = "127.0.0.1"  # Security: strictly loopback only
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    # log_config=None keeps our own log format, so Uvicorn's lines have a date too.
+    uvicorn.run(app, host=host, port=port, log_level="info", log_config=None)
 
 
 if __name__ == "__main__":
